@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "zapa-bridge"]
+
 [package]
 name = "zapfast"
 version = "0.22.1"
@@ -382,6 +385,8 @@ harness = false
 [features]
 # Sample data, layout tests, and screenshots. Not used in release builds.
 demo = []
+# Headless C-ABI engine bridge used by the Compose Desktop (ZapA) frontend.
+bridge = ["demo"]
 
 [profile.release]
 lto = "thin"

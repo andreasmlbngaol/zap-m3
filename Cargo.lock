@@ -9101,6 +9101,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "zapa-bridge"
+version = "0.1.0"
+dependencies = [
+ "zapfast",
+]
+
+[[package]]
 name = "zapfast"
 version = "0.22.1"
 dependencies = [

@@ -16,6 +16,8 @@ pub mod backend;
 pub mod bidi;
 pub mod blocking;
 pub mod bounded_image;
+#[cfg(feature = "bridge")]
+pub mod bridge;
 pub mod call_audio;
 pub mod call_diag;
 pub mod call_tones;

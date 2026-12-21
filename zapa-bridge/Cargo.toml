@@ -1,0 +1,13 @@
+[package]
+name = "zapa-bridge"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "zapa_bridge"
+crate-type = ["cdylib"]
+
+[dependencies]
+zapfast = { path = "..", features = ["bridge"] }

@@ -22,6 +22,16 @@ impl Qr {
         Some(Self { width, dark })
     }
 
+    /// Number of modules along one side (without quiet zone).
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Row-major module states (`true` = dark).
+    pub fn dark(&self) -> &[bool] {
+        &self.dark
+    }
+
     /// Paints the largest centered code that fits `rect`, including a white quiet zone.
     pub fn paint(&self, ui: &Ui, rect: Rect, dark: Color32, light: Color32) {
         let total = self.width + 2 * QUIET;

@@ -294,6 +294,131 @@ pub fn respond(app: &mut App) {
                 row.quoted = quoting.and_then(|id| quote(app, &chat, id));
                 append(app, row);
             }
+            Command::SendFiles {
+                chat,
+                paths,
+                documents,
+                view_once,
+                caption,
+                quoting,
+                ..
+            } => {
+                if !app.conversations.contains_key(&chat) {
+                    continue;
+                }
+                for (idx, path) in paths.into_iter().enumerate() {
+                    let size = path.metadata().map_or(0, |meta| meta.len());
+                    let ext = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let file_name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_owned();
+                    let item_caption = if idx == 0 { caption.clone() } else { None };
+                    let is_image = !documents
+                        && matches!(
+                            ext.as_str(),
+                            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"
+                        );
+                    let is_video = !documents
+                        && matches!(ext.as_str(), "mp4" | "mov" | "mkv" | "webm" | "avi");
+                    let content = if view_once && is_image {
+                        Content::PhoneOnly {
+                            view_once: true,
+                            live_location: false,
+                            once: Some(crate::model::OnceMedia::Photo),
+                        }
+                    } else if is_image {
+                        let mime = match ext.as_str() {
+                            "png" => "image/png",
+                            "webp" => "image/webp",
+                            "gif" => "image/gif",
+                            "bmp" => "image/bmp",
+                            _ => "image/jpeg",
+                        };
+                        let mut media = super::super::media(mime, size, None, None);
+                        media.path = Some(path);
+                        Content::Image {
+                            caption: item_caption,
+                            media,
+                            motion: None,
+                        }
+                    } else if is_video {
+                        let mut media = super::super::media("video/mp4", size, None, None);
+                        media.path = Some(path);
+                        Content::Video {
+                            caption: item_caption,
+                            media,
+                            seconds: None,
+                            gif: false,
+                            note: false,
+                        }
+                    } else {
+                        let mut media =
+                            super::super::media("application/octet-stream", size, None, None);
+                        media.path = Some(path);
+                        Content::Document {
+                            media,
+                            file_name,
+                            caption: item_caption,
+                            pages: None,
+                        }
+                    };
+                    let mut row = outgoing(app, &chat, content);
+                    if idx == 0 {
+                        row.quoted = quoting.clone().and_then(|id| quote(app, &chat, id));
+                    }
+                    append(app, row);
+                }
+            }
+            Command::Revoke { chat, id } => {
+                if let Some(row) = app
+                    .conversations
+                    .get_mut(&chat)
+                    .and_then(|conv| conv.message_mut(&id))
+                {
+                    row.content = Content::Revoked;
+                }
+                app.refresh_chat_last_from_conversation(&chat);
+            }
+            Command::DeleteLocal { chat, id } => {
+                if let Some(conv) = app.conversations.get_mut(&chat) {
+                    conv.messages.retain(|m| m.id != id);
+                }
+                app.refresh_chat_last_from_conversation(&chat);
+                app.backend
+                    .deliver_demo_event(crate::backend::Event::MessageDeleted { chat, id });
+            }
+            Command::Forward {
+                from_chat,
+                messages,
+                to_chats,
+            } => {
+                let sources: Vec<Content> = app
+                    .conversations
+                    .get(&from_chat)
+                    .map(|conv| {
+                        messages
+                            .iter()
+                            .filter_map(|id| conv.message(id).map(|m| m.content.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for dest in to_chats {
+                    if !app.conversations.contains_key(&dest) {
+                        continue;
+                    }
+                    for content in &sources {
+                        let mut row = outgoing(app, &dest, content.clone());
+                        row.forwarded = true;
+                        append(app, row);
+                    }
+                }
+            }
             Command::React {
                 chat,
                 message,
@@ -327,6 +452,120 @@ pub fn respond(app: &mut App) {
                 call.remote_video = call.video;
                 call.camera_on = call.video;
             }),
+            Command::ListChatShared { chat, request } => {
+                let rows = app
+                    .conversations
+                    .get(&chat)
+                    .map(|conv| conv.messages.clone())
+                    .unwrap_or_default();
+                let media = crate::model::ChatMedia::collect(
+                    chat,
+                    rows,
+                    crate::model::MEDIA_LIST_LIMIT,
+                );
+                app.backend
+                    .deliver_demo_event(crate::backend::Event::ChatShared {
+                        request,
+                        result: Ok(media),
+                    });
+            }
+            Command::Download {
+                card,
+                chat,
+                message,
+                ..
+            } => {
+                let cache_dir = app.dirs.media_cache_dir();
+                let seed = message
+                    .bytes()
+                    .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+                let result = match app
+                    .conversations
+                    .get(&chat)
+                    .and_then(|conv| conv.message(&message))
+                {
+                    Some(row) => {
+                        let existing = if card.is_none() {
+                            row.content
+                                .media()
+                                .and_then(|m| m.path.clone())
+                                .filter(|p| p.is_file())
+                        } else {
+                            None
+                        };
+                        if let Some(existing) = existing {
+                            Ok(existing)
+                        } else {
+                            match &row.content {
+                                Content::Image { .. } => {
+                                    let photo = super::super::stock::photo_for(seed);
+                                    Ok(super::super::stock::save_photo(&cache_dir, photo))
+                                }
+                                Content::Video { note, .. } => {
+                                    let (name, bytes) = if *note {
+                                        ("demo-note.mp4", super::super::stock::NOTE)
+                                    } else {
+                                        ("demo-video.mp4", super::super::stock::VIDEO)
+                                    };
+                                    Ok(super::super::stock::save(&cache_dir, name, bytes))
+                                }
+                                Content::Sticker { .. } => {
+                                    let (_, bytes) = super::super::stock::STICKERS
+                                        [seed % super::super::stock::STICKERS.len()];
+                                    let name = format!("demo-sticker-{}.webp", seed % 7);
+                                    Ok(super::super::stock::save(&cache_dir, &name, bytes))
+                                }
+                                _ => Err("Not available offline in demo".to_owned()),
+                            }
+                        }
+                    }
+                    None => Err("Not available offline in demo".to_owned()),
+                };
+                app.backend
+                    .deliver_demo_event(crate::backend::Event::Media {
+                        card,
+                        chat,
+                        message,
+                        result,
+                    });
+            }
+            Command::SetStar {
+                chat,
+                message,
+                starred,
+            } => {
+                app.backend
+                    .deliver_demo_event(crate::backend::Event::StarChanged {
+                        chat,
+                        message,
+                        starred,
+                        local: true,
+                    });
+            }
+            Command::DeleteChat(chat) => {
+                app.backend
+                    .deliver_demo_event(crate::backend::Event::ChatRemoved { chat });
+            }
+            Command::ClearChat(chat) => {
+                app.backend
+                    .deliver_demo_event(crate::backend::Event::ChatCleared {
+                        chat,
+                        through: crate::util::now(),
+                    });
+            }
+            Command::EditText { chat, id, text, .. } => {
+                if let Some(row) = app
+                    .conversations
+                    .get_mut(&chat)
+                    .and_then(|conv| conv.message_mut(&id))
+                {
+                    if let Content::Text { text: body, .. } = &mut row.content {
+                        *body = text;
+                        row.edited = true;
+                    }
+                }
+                app.refresh_chat_last_from_conversation(&chat);
+            }
             Command::LoadCallLog => {
                 // The sample's history, with the calls made on this run.
                 let mut log = super::super::call_entries(crate::util::now());

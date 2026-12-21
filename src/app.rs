@@ -4871,6 +4871,8 @@ impl App {
             }
             Event::MessageUpdated(message) => {
                 let message = *message;
+                let revoked_chat = matches!(message.content, Content::Revoked)
+                    .then(|| message.chat.clone());
                 // The starred panel holds its own copy. An edit has to
                 // replace that row, or the open list keeps the old text.
                 let in_starred = self.starred.iter().any(|entry| {
@@ -4945,6 +4947,9 @@ impl App {
                         restamped = Some(existing.chat.clone());
                         conversation.sort();
                     }
+                }
+                if let Some(chat) = revoked_chat {
+                    self.refresh_chat_last_from_conversation(&chat);
                 }
                 // A hidden account's events never touch the window's selection.
                 if let Some(chat) = restamped.filter(|_| !self.events_hidden) {
@@ -5115,6 +5120,7 @@ impl App {
                 if let Some(conversation) = self.conversations.get_mut(&chat) {
                     conversation.messages.retain(|message| message.id != id);
                 }
+                self.refresh_chat_last_from_conversation(&chat);
                 if live && self.editing.as_deref() == Some(id.as_str()) {
                     self.editing = None;
                     self.composer.clear();
@@ -9445,6 +9451,7 @@ impl App {
                 {
                     message.content = Content::Revoked;
                 }
+                self.refresh_chat_last_from_conversation(&chat);
                 self.prune_selection();
                 self.forget_star(&chat, &id);
                 self.backend.send(Command::Revoke { chat, id });
@@ -11223,6 +11230,7 @@ impl App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else {
                     self.window_activation.take();
+                    self.wants_focus = true;
                     // Focus alone leaves a minimized window where it is on
                     // Windows, so restore it first.
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -13635,6 +13643,182 @@ fn native_clipboard_image(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), Strin
         image.height() as usize,
         image.into_raw(),
     ))
+}
+
+impl App {
+    pub(crate) fn refresh_chat_last_from_conversation(&mut self, chat_id: &str) {
+        let last_row = self
+            .conversations
+            .get(chat_id)
+            .and_then(|conv| conv.messages.last().cloned());
+        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            if let Some(row) = last_row {
+                let labelled = row.content.labelled();
+                let summary = row.summary();
+                let full = row.content.full_summary();
+                chat.last_activity = row.timestamp;
+                chat.last = Some(crate::model::LastMessage {
+                    labelled,
+                    from_me: row.from_me,
+                    sender: row.sender,
+                    sender_name: row.sender_name,
+                    summary,
+                    full,
+                    status: row.status,
+                });
+            } else {
+                chat.last = None;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "bridge")]
+impl App {
+    pub(crate) fn bridge_apply(&mut self, action: Action, ctx: &egui::Context) {
+        self.apply(action, ctx);
+    }
+
+    pub(crate) fn bridge_next_clock_deadline(&self, now: Instant) -> Option<Duration> {
+        self.next_clock_deadline(now)
+    }
+
+    pub(crate) fn bridge_mark_settings_dirty(&mut self) {
+        self.settings_dirty = true;
+    }
+
+    pub(crate) fn bridge_set_composer(&mut self, text: String, ctx: &egui::Context) {
+        if self.composer != text {
+            self.composer = text.clone();
+            self.last_keystroke = Some(Instant::now());
+            self.preview_typed_at = Some(ctx.input(|input| input.time));
+            if self.editing.is_none()
+                && let Some(chat) = self.open_chat.clone()
+            {
+                if text.trim().is_empty() {
+                    self.drafts.remove(&chat);
+                    self.draft_mentions.remove(&chat);
+                    self.store_draft(&chat, "");
+                } else {
+                    self.drafts.insert(chat, text);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn bridge_has_chat_lock_code(&self) -> bool {
+        self.settings.chat_lock_code_hash.is_some()
+    }
+
+    pub(crate) fn bridge_has_app_lock_password(&self) -> bool {
+        self.settings.app_lock_hash.is_some()
+    }
+
+    pub(crate) fn bridge_record_activity(&mut self) {
+        self.app_lock.note_input();
+    }
+
+    pub(crate) fn bridge_apply_theme_choice(&mut self, choice: crate::settings::ThemeChoice) {
+        self.settings.theme = choice;
+        self.settings_dirty = true;
+    }
+
+    pub(crate) fn bridge_sync_account_settings_dirty(&mut self) {
+        self.account_mut().mark_settings_dirty();
+    }
+
+    pub(crate) fn bridge_pending_is_view_once(&self) -> bool {
+        self.pending_view_once
+    }
+
+    pub(crate) fn bridge_pending_send(&mut self, ctx: &egui::Context) {
+        let Some(chat) = self.open_chat.clone() else {
+            return;
+        };
+        let blocked = self.blocklist.contains(&chat);
+        if !self.pending.is_empty() {
+            let caption = if blocked {
+                self.composer.clone()
+            } else {
+                self.drafts.remove(&chat);
+                self.draft_mentions.remove(&chat);
+                std::mem::take(&mut self.composer)
+            };
+            let mentions = if blocked {
+                self.composer_mentions.clone()
+            } else {
+                std::mem::take(&mut self.composer_mentions)
+            };
+            let action = Action::SendPending {
+                account: self.account().id.clone(),
+                chat,
+                caption,
+                mentions,
+            };
+            self.apply(action, ctx);
+        } else if !self.composer.trim().is_empty() {
+            let text = if blocked {
+                self.composer.clone()
+            } else {
+                self.drafts.remove(&chat);
+                self.draft_mentions.remove(&chat);
+                std::mem::take(&mut self.composer)
+            };
+            let quoting = self.reply_to.clone();
+            self.apply(
+                Action::SendText {
+                    chat,
+                    text,
+                    quoting,
+                },
+                ctx,
+            );
+            if !blocked {
+                self.composer_mentions.clear();
+            }
+        }
+    }
+
+    pub(crate) fn bridge_call_title(&self, chat: &str) -> String {
+        self.display_name(chat)
+    }
+
+    pub(crate) fn bridge_set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+    }
+
+    pub(crate) fn bridge_set_window_hidden(&mut self, hidden: bool) {
+        self.window_hidden = hidden;
+    }
+
+    pub(crate) fn bridge_wants_focus(&mut self) -> bool {
+        std::mem::take(&mut self.wants_focus)
+    }
+
+    pub(crate) fn bridge_wants_show(&mut self) -> bool {
+        std::mem::take(&mut self.wants_show) || std::mem::take(&mut self.reopen)
+    }
+
+    pub(crate) fn bridge_take_hide_intent(&mut self) -> bool {
+        std::mem::take(&mut self.hide_intent)
+    }
+
+    pub(crate) fn bridge_save_settings_now(&mut self) {
+        self.save_state();
+        self.files.flush(Duration::from_millis(500));
+    }
+
+    pub(crate) fn bridge_is_star(&self, chat: &str, message: &str) -> bool {
+        self.stars
+            .get(chat)
+            .is_some_and(|set| set.contains(message))
+    }
+
+    pub(crate) fn bridge_is_pin(&self, chat: &str, message: &str) -> bool {
+        self.pins
+            .get(chat)
+            .is_some_and(|set| set.contains(message))
+    }
 }
 
 #[cfg(test)]

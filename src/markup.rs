@@ -70,6 +70,39 @@ struct Span {
     quote: bool,
 }
 
+/// Serializable WhatsApp markup run exposed to external UIs (such as ZapA).
+#[cfg(feature = "bridge")]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MarkupSpan {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub mono: bool,
+    pub link: Option<String>,
+    pub mention: bool,
+    pub quote: bool,
+}
+
+/// Parses WhatsApp message markup into styled runs using the exact same rules
+/// as the egui renderer.
+#[cfg(feature = "bridge")]
+pub fn parse_spans(text: &str, mentions: &[Mention]) -> Vec<MarkupSpan> {
+    parse(text, mentions)
+        .into_iter()
+        .map(|span| MarkupSpan {
+            text: span.text,
+            bold: span.bold,
+            italic: span.italic,
+            strike: span.strike,
+            mono: span.mono,
+            link: span.link,
+            mention: span.mention,
+            quote: span.quote,
+        })
+        .collect()
+}
+
 /// Lays text out within `max_width`.
 pub fn layout(
     ui: &egui::Ui,

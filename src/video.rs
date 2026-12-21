@@ -907,6 +907,20 @@ impl Player {
             .map(|session| session.message.as_str())
     }
 
+    /// Most recently decoded RGBA frame, for headless frontends such as ZapA.
+    #[cfg(feature = "bridge")]
+    pub fn last_frame(&self) -> Option<&Arc<ColorImage>> {
+        self.session
+            .as_ref()
+            .and_then(|session| session.last_frame.as_ref())
+    }
+
+    /// Whether the player is muted.
+    #[cfg(feature = "bridge")]
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
     /// Playback state for `message`, if its video is the one loaded.
     pub fn status(&self, message: &str) -> Option<Status> {
         let session = self
