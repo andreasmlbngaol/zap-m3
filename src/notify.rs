@@ -510,6 +510,12 @@ const MACOS_BUNDLE_ID: &str = "me.paolino.fastsapp";
 fn notification_app_id() -> &'static str {
     if cfg!(target_os = "macos") {
         MACOS_BUNDLE_ID
+    } else if cfg!(feature = "bridge") {
+        if cfg!(target_os = "linux") {
+            "zapa-zapa"
+        } else {
+            "id.andreasmlbngaol.zap_a"
+        }
     } else {
         "me.paolino.zapfast"
     }
@@ -537,12 +543,16 @@ fn deliver(
         return;
     };
     let client = match CLIENT.get_or_init(|| {
+        let (app_name, desktop_entry, icon) = if cfg!(feature = "bridge") {
+            ("ZapA", "zapa-zapa", "zapa")
+        } else {
+            ("ZapFast", "zapfast", "zapfast")
+        };
         Client::new(
-            App::new(notification_app_id(), "ZapFast")
-                .desktop_entry("zapfast")
-                .icon("zapfast")
-                // ZapFast's green, the theme's accent, behind the logo on
-                // Windows toasts, so Windows 11's dark theme leaves it as drawn.
+            App::new(notification_app_id(), app_name)
+                .desktop_entry(desktop_entry)
+                .icon(icon)
+                // Green accent behind the logo on Windows toasts, so Windows 11's dark theme leaves it as drawn.
                 .logo(
                     include_bytes!("../packaging/macos/icon-1024.png"),
                     [0x00, 0xa8, 0x84],
@@ -569,7 +579,7 @@ fn deliver(
         // Retain the existing permission request on first notification. The
         // framework rechecks OS settings without caching a permission denial.
         if let Err(error) = client.request_permission().await {
-            log::debug!("native notification permission unavailable: {error}");
+            log::warn!("native notification permission unavailable: {error}");
             failed();
             return;
         }
@@ -583,7 +593,7 @@ fn deliver(
         let (events, mut responses) = tokio::sync::mpsc::unbounded_channel();
         let handle = match client.show_with(notification, move |event| { let _ = events.send(event); }) {
             Ok(handle) => handle,
-            Err(error) => { log::debug!("native notification unavailable: {error}"); failed(); return; }
+            Err(error) => { log::warn!("native notification unavailable: {error}"); failed(); return; }
         };
         loop {
             tokio::select! {
@@ -600,7 +610,7 @@ fn deliver(
                         wake();
                         return;
                     }
-                    Some(Event::Failed(error)) => { log::debug!("native notification unavailable: {error}"); failed(); return; }
+                    Some(Event::Failed(error)) => { log::warn!("native notification unavailable: {error}"); failed(); return; }
                     _ => return,
                 }
             }

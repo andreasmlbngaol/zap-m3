@@ -328,6 +328,24 @@ impl EngineInner {
                 let _ = startup.send(());
             }
         }
+        // Keep the video player alive while Compose is actively displaying it (viewer or open chat).
+        if let Some(msg_id) = self.app.video.message().map(str::to_owned) {
+            let visible = self
+                .app
+                .image_preview
+                .as_ref()
+                .is_some_and(|p| p.message() == msg_id)
+                || self.app.video_status.is_some()
+                || self
+                    .app
+                    .open_chat
+                    .as_ref()
+                    .and_then(|c| self.app.conversations.get(c))
+                    .is_some_and(|conv| conv.message(&msg_id).is_some());
+            if visible {
+                self.app.video.saw(&msg_id);
+            }
+        }
         self.app.background_frame(&self.ctx);
         if self.demo {
             crate::demo::tour::respond(&mut self.app);
@@ -2099,10 +2117,15 @@ impl EngineInner {
             }
         });
 
-        let image_preview = self.app.image_preview.as_ref().map(|p| ImagePreviewDto {
-            path: p.path().map(|x| x.display().to_string()).unwrap_or_default(),
-            message_id: p.message().to_owned(),
-            chat: p.chat().to_owned(),
+        let image_preview = self.app.image_preview.as_ref().map(|p| {
+            let pos = p.position(&self.app.viewer_media);
+            ImagePreviewDto {
+                path: p.path().map(|x| x.display().to_string()).unwrap_or_default(),
+                message_id: p.message().to_owned(),
+                chat: p.chat().to_owned(),
+                has_prev: pos.is_some_and(|i| i > 0),
+                has_next: pos.is_some_and(|i| i + 1 < self.app.viewer_media.len()),
+            }
         });
 
         let dialog = self.app.dialog.as_ref().map(|d| self.dialog_to_dto(d));
@@ -3962,6 +3985,8 @@ pub struct ImagePreviewDto {
     pub path: String,
     pub message_id: String,
     pub chat: String,
+    pub has_prev: bool,
+    pub has_next: bool,
 }
 
 #[derive(Debug, Default, Serialize)]

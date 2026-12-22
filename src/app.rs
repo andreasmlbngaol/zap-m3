@@ -2793,10 +2793,14 @@ impl App {
         let (name, is_group) = (self.chat_title(chat), chat.is_group());
         let chat_sound = chat.notification_sound.clone();
         let sender = self.display_name_or(&message.sender, message.sender_name.as_deref());
-        // With several numbers linked, say which one was written to.
-        let account = self
-            .has_several_accounts()
-            .then(|| self.account().display_label(self.locale));
+        // With several numbers linked, ZapFast shows which account was written to.
+        // ZapA keeps notification titles clean (sender/chat name only, no " · " suffix).
+        let account = if cfg!(feature = "bridge") {
+            None
+        } else {
+            self.has_several_accounts()
+                .then(|| self.account().display_label(self.locale))
+        };
         let (title, body) = crate::notify::lines(
             self.locale,
             &name,
