@@ -684,6 +684,11 @@ pub enum Command {
         names: Vec<(String, String)>,
         failed: bool,
     },
+    /// Internal: privacy-id to phone-number mappings resolved for locked chats.
+    ResolvedLids {
+        generation: u64,
+        pairs: Vec<(String, String)>,
+    },
     /// Internal: the one-time replay of the phone's stars, for those made
     /// before ZapFast followed them, finished.
     StarsRecovered {

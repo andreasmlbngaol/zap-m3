@@ -4588,7 +4588,10 @@ impl App {
                     self.image_preview = None;
                 }
                 if let Some(open) = self.open_chat.clone() {
-                    if self.chat(&open).is_none_or(|chat| chat.locked) {
+                    if self
+                        .chat(&open)
+                        .is_none_or(|chat| chat.locked && !self.locked_folder_open())
+                    {
                         if live {
                             self.invalidate_composer_undo();
                         }

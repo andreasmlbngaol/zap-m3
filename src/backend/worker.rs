@@ -4358,6 +4358,121 @@ impl Worker {
         }
     }
 
+    /// Resolves locked chats still filed under a privacy id (`@lid`), first
+    /// from the local mapping and then via WhatsApp user info USync.
+    fn resolve_locked_lids(&mut self) {
+        let Ok(chats) = self.archive.chats() else {
+            return;
+        };
+        let mut locked_total = 0usize;
+        let mut locked_empty = 0usize;
+        let mut locked_lid = Vec::new();
+        for chat in chats {
+            if !chat.locked {
+                continue;
+            }
+            locked_total += 1;
+            if chat.last.is_none() {
+                locked_empty += 1;
+            }
+            if chat.id.ends_with("@lid") {
+                locked_lid.push(chat.id);
+            }
+        }
+        log::info!(
+            "locked chats: {locked_total} total, {locked_empty} empty, {} privacy-id",
+            locked_lid.len()
+        );
+        let mut unresolved = Vec::new();
+        for id in locked_lid {
+            let known_pn = id
+                .strip_suffix("@lid")
+                .and_then(|lid| self.lid_to_pn.get(lid).cloned().map(|pn| (lid.to_owned(), pn)));
+            if let Some((lid, pn)) = known_pn {
+                if let Ok(changed) = self.archive.put_lid(&lid, &pn)
+                    && changed
+                {
+                    let from = format!("{lid}@lid");
+                    let to = format!("{pn}@s.whatsapp.net");
+                    self.emit_chats_mapped(Some((from, to)));
+                }
+            } else {
+                unresolved.push(id);
+            }
+        }
+        self.resolve_locked_lids_for(unresolved);
+    }
+
+    fn resolve_locked_lids_for(&mut self, ids: Vec<String>) {
+        if !matches!(self.status, LinkStatus::Connected) || ids.is_empty() {
+            return;
+        }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let jids: Vec<Jid> = ids
+            .into_iter()
+            .filter_map(|id| id.parse::<Jid>().ok())
+            .filter(|jid| jid.is_lid())
+            .collect();
+        if jids.is_empty() {
+            return;
+        }
+        let commands = self.commands.clone();
+        let generation = self.privacy_generation;
+        tokio::spawn(async move {
+            let total = jids.len();
+            let mut pairs = Vec::new();
+            let mut unresolved = Vec::new();
+            for jid in jids {
+                match client.get_lid_pn_entry(&jid).await {
+                    Ok(Some(entry)) => {
+                        pairs.push((entry.lid.to_string(), entry.phone_number.to_string()));
+                    }
+                    Ok(None) | Err(_) => unresolved.push(jid),
+                }
+            }
+            let local_count = pairs.len();
+            let mut remote_count = 0usize;
+            if !unresolved.is_empty() {
+                match client.contacts().get_user_info(&unresolved).await {
+                    Ok(info) => {
+                        for entry in info.into_values() {
+                            if entry.jid.is_lid()
+                                && let Some(pn) = entry.pn_jid
+                                && pn.is_pn()
+                            {
+                                pairs.push((
+                                    entry.jid.user_base().to_owned(),
+                                    pn.user_base().to_owned(),
+                                ));
+                                remote_count += 1;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("could not query locked privacy ids: {error}");
+                    }
+                }
+            }
+            log::info!(
+                "locked chat privacy ids: {total} checked, {local_count} local, {remote_count} remote"
+            );
+            if !pairs.is_empty() {
+                let _ = commands.send(Command::ResolvedLids { generation, pairs });
+            }
+        });
+    }
+
+    fn resolved_lids(&mut self, generation: u64, pairs: Vec<(String, String)>) {
+        if generation != self.privacy_generation {
+            return;
+        }
+        for (lid, pn) in pairs {
+            self.learn_lid(&lid, &pn);
+        }
+    }
+
     fn jid_of(id: &str) -> Option<Jid> {
         id.parse().ok()
     }
@@ -4876,6 +4991,7 @@ impl Worker {
                 self.recover_favorites();
                 self.recover_first_names();
                 self.ask_bot_names();
+                self.resolve_locked_lids();
                 self.recover_stars();
                 self.recover_link_previews();
                 let _ = self.archive.retry_poll_votes();
@@ -5226,13 +5342,16 @@ impl Worker {
             E::FavoritesUpdate(update) => self.favorite_chats_update(update),
             E::StarUpdate(update) => self.star_update(update),
             E::LockChatUpdate(update) => {
-                let chat = self.canonical(&update.jid);
+                let chat = self.canonical_sync_chat(&update.jid).await;
                 self.ensure_chat(&chat, None);
                 let locked = update.action.locked.unwrap_or(false);
                 let _ = self
                     .archive
                     .set_locked_at(&chat, locked, update.timestamp.as_millis());
                 self.emit_chat(&chat);
+                if locked && chat.ends_with("@lid") {
+                    self.resolve_locked_lids_for(vec![chat]);
+                }
             }
             E::DeleteChatUpdate(update) => {
                 log::info!("chat removal: received delete update");
@@ -8635,6 +8754,7 @@ impl Worker {
                 names,
                 failed,
             } => self.bot_names(generation, names, failed),
+            Command::ResolvedLids { generation, pairs } => self.resolved_lids(generation, pairs),
             Command::StarsRecovered { complete } => self.stars_recovered(complete),
             Command::ImportStickerUrl { url } => {
                 let commands = self.commands.clone();

@@ -2265,6 +2265,7 @@ impl EngineInner {
             locked_folder_open: self.app.locked_folder,
             has_locked_chats,
             has_chat_lock_code: self.app.bridge_has_chat_lock_code(),
+            chat_lock_error: self.app.chat_lock_error,
             unread_chats_total,
             archived_count,
             open_chat,
@@ -2334,11 +2335,7 @@ impl EngineInner {
             });
         ChatDto {
             id: c.id.clone(),
-            name: if c.name.is_empty() {
-                self.app.display_name(&c.id)
-            } else {
-                c.name.clone()
-            },
+            name: self.app.chat_title(c),
             kind: if c.is_channel() {
                 "channel"
             } else {
@@ -3343,6 +3340,7 @@ pub struct Snapshot {
     pub locked_folder_open: bool,
     pub has_locked_chats: bool,
     pub has_chat_lock_code: bool,
+    pub chat_lock_error: bool,
     pub unread_chats_total: u32,
     pub archived_count: u32,
     pub open_chat: Option<OpenChatDto>,
